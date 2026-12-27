@@ -8,3 +8,5 @@ target
 .releases
 *.syso
 *.log
+v4
+refs

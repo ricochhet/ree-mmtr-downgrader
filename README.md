@@ -32,5 +32,8 @@ mmtrdown -paks "D:\Games\Monster Hunter Wilds" -list MHWs_STM_Release.list path\
 
 References are tried in this order: the same path in the PAKs, other paths in `-list` with the same file name, a numbered neighbor (`mas990010_0` for `mas990010_4`), then none. A reference is only a check: the layout is read from the file being converted. Only v4 copies are used.
 
+### Bindless textures
+v5 shaders check a per material marker before using bindless textures. The v4 game does not write it, so the check is removed.
+
 ### License
 See [LICENSE](./LICENSE) file.

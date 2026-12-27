@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
@@ -93,6 +94,12 @@ var (
 	bindRe = regexp.MustCompile(
 		`(%[\w.]+) = call %dx\.types\.Handle @dx\.op\.createHandleFromBinding\(i32 217, %dx\.types\.ResBind \{ i32 (\d+), i32 \d+, i32 (\d+), i8 2 \}`,
 	)
+	srvHandleRe = regexp.MustCompile(
+		`(%[\w.]+) = call %dx\.types\.Handle @dx\.op\.createHandle\(i32 57, i8 0, i32 (\d+),`,
+	)
+	srvBindRe = regexp.MustCompile(
+		`(%[\w.]+) = call %dx\.types\.Handle @dx\.op\.createHandleFromBinding\(i32 217, ` +
+			`%dx\.types\.ResBind (?:\{ i32 (\d+), i32 \d+, i32 (\d+), i8 0 \}|zeroinitializer)`)
 	annotateRe = regexp.MustCompile(
 		`(%[\w.]+) = call %dx\.types\.Handle @dx\.op\.annotateHandle\(i32 216, %dx\.types\.Handle (%[\w.]+),`,
 	)
@@ -101,9 +108,102 @@ var (
 	)
 )
 
-// rewrite moves EnvironmentInfo reads in disassembled DXIL to the v4 layout.
-// It returns "" if the shader does not bind EnvironmentInfo.
+// v5 shaders guard a material's bindless data by comparing a value in
+// BindlessBuffer with an ID of that material. A v4 game does not write it.
+var (
+	bindlessBinding = regexp.MustCompile(
+		`(?m)^; BindlessBuffer +texture +\S+ +\S+ +T(\d+) +t(\d+)(?:,space(\d+))? `,
+	)
+	rawLoadRe = regexp.MustCompile(
+		`(%[\w.]+) = call %dx\.types\.ResRet\.i32 @dx\.op\.rawBufferLoad\.i32\(i32 139, %dx\.types\.Handle (%[\w.]+),`,
+	)
+	firstRe = regexp.MustCompile(
+		`(%[\w.]+) = extractvalue %dx\.types\.ResRet\.i32 (%[\w.]+), 0\b`,
+	)
+	compareRe = regexp.MustCompile(`(= icmp (?:eq|ne) i32 )(%[\w.]+), (\d+)\b`)
+)
+
+// smallestMarker keeps ordinary flag values, such as 1, from being taken for IDs.
+const smallestMarker = 256
+
+// bindlessHandles lists the handles of one function that refer to BindlessBuffer.
+func bindlessHandles(fn, rangeID, register, space string) map[string]bool {
+	handles, raw := map[string]bool{}, map[string]bool{}
+
+	for _, h := range srvHandleRe.FindAllStringSubmatch(fn, -1) {
+		handles[h[1]] = h[2] == rangeID
+	}
+
+	for _, h := range srvBindRe.FindAllStringSubmatch(fn, -1) {
+		// An all zero binding is printed as zeroinitializer: register 0, space 0.
+		reg, sp := cmp.Or(h[2], "0"), cmp.Or(h[3], "0")
+		raw[h[1]] = reg == register && sp == space
+	}
+
+	for _, h := range annotateRe.FindAllStringSubmatch(fn, -1) {
+		handles[h[1]] = handles[h[1]] || raw[h[2]]
+	}
+
+	return handles
+}
+
+// unmark makes every marker check behave as if the marker were present.
+func unmark(ll string) string {
+	m := bindlessBinding.FindStringSubmatch(ll)
+	if m == nil {
+		return ll
+	}
+
+	space := m[3]
+	if space == "" {
+		space = "0"
+	}
+
+	return funcRe.ReplaceAllStringFunc(ll, func(fn string) string {
+		handles := bindlessHandles(fn, m[1], m[2], space)
+		loads, values := map[string]bool{}, map[string]bool{}
+
+		for _, l := range rawLoadRe.FindAllStringSubmatch(fn, -1) {
+			loads[l[1]] = handles[l[2]]
+		}
+
+		for _, v := range firstRe.FindAllStringSubmatch(fn, -1) {
+			values[v[1]] = loads[v[2]]
+		}
+
+		return compareRe.ReplaceAllStringFunc(fn, func(s string) string {
+			c := compareRe.FindStringSubmatch(s)
+			if id, err := strconv.Atoi(c[3]); err != nil || id < smallestMarker || !values[c[2]] {
+				return s
+			}
+
+			// Comparing the value with itself is what a matching marker gives.
+			return c[1] + c[2] + ", " + c[2]
+		})
+	})
+}
+
+// rewrite adapts disassembled DXIL to v4. It returns "" if nothing changes.
 func rewrite(ll string, l layout) (string, error) {
+	unmarked := unmark(ll)
+
+	moved, err := moveEnvironment(unmarked, l)
+	switch {
+	case err != nil:
+		return "", err
+	case moved != "":
+		return moved, nil
+	case unmarked != ll:
+		return unmarked, nil
+	default:
+		return "", nil
+	}
+}
+
+// moveEnvironment moves EnvironmentInfo reads in disassembled DXIL to the v4
+// layout.
+// It returns "" if the shader does not bind EnvironmentInfo.
+func moveEnvironment(ll string, l layout) (string, error) {
 	m := envBinding.FindStringSubmatch(ll)
 	if m == nil {
 		return "", nil
