@@ -214,7 +214,7 @@ func rewrite(ll string, l layout) (string, error) {
 
 	meta := regexp.MustCompile(
 		fmt.Sprintf(
-			`(%%EnvironmentInfo\* undef, !"", i32 \d+, i32 \d+, i32 1, i32 )%d\b`,
+			`(%%EnvironmentInfo\* undef, !"(?:EnvironmentInfo)?", i32 \d+, i32 \d+, i32 1, i32 )%d\b`,
 			l.oldSize,
 		),
 	)

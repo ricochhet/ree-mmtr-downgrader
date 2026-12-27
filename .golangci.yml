@@ -108,6 +108,7 @@ linters:
                     allow:
                         - $gostd
                         - github.com/ricochhet/mmtrdown
+                        - github.com/klauspost/compress
         funlen:
             lines: 100
             statements: 50
